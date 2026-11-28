@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 
 enum DemoCard {
@@ -32,5 +33,29 @@ enum DemoCard {
         view.addSubview(label)
 
         return view
+    }
+}
+
+/// The same card, built with SwiftUI, for the native SwiftUI API.
+struct DemoCardView: View {
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [.indigo, .teal, .pink],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            VStack(spacing: 34) {
+                ForEach(0..<6, id: \.self) { _ in
+                    Rectangle()
+                        .fill(.white.opacity(0.5))
+                        .frame(height: 2)
+                }
+            }
+            Text("WARP")
+                .font(.system(size: 54, weight: .black))
+                .foregroundColor(.white)
+        }
+        .frame(height: 220)
     }
 }

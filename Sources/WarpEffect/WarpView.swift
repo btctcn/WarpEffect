@@ -33,6 +33,12 @@ public final class WarpView: UIView {
             self.perspective = perspective
             self.sign = sign
         }
+
+        /// Height the bent band occupies when laid out flat — the natural
+        /// height of a warp view for this configuration.
+        public var bandHeight: CGFloat {
+            WarpLayout.compute(segmentCount: segmentCount, arcHeight: arcHeight).flatHeight
+        }
     }
 
     public var configuration: Configuration {
@@ -139,11 +145,13 @@ public final class WarpView: UIView {
 
         // Every segment is based at the same spot; the 3D transform places it on
         // the arc. Each segment clips the source band [flatY, flatY + length).
+        // The container's center (the transform's anchor) sits at the band's
+        // origin so the transform alone positions the chord midpoint on the arc.
         var flatY: CGFloat = 0
         for (index, container) in segmentViews.enumerated() {
             let segment = layout.segments[index]
             container.bounds = CGRect(x: 0, y: 0, width: width, height: segment.length)
-            container.center = CGPoint(x: width / 2, y: segment.length / 2)
+            container.center = CGPoint(x: width / 2, y: 0)
             if sliceViews.indices.contains(index) {
                 sliceViews[index].frame = CGRect(
                     x: 0,

@@ -1,7 +1,6 @@
 import SwiftUI
 import UIKit
 import WarpEffect
-import WarpGeometry
 
 struct ContentView: View {
     @State private var segmentCount: Double = 12
@@ -9,6 +8,7 @@ struct ContentView: View {
     @State private var perspective: Double = 250
     @State private var warpCard: UIView?
     @State private var originalCard: UIView?
+    @State private var selection = ProcessInfo.processInfo.arguments.contains("-tab-swiftui") ? 1 : 0
 
     private var configuration: WarpView.Configuration {
         WarpView.Configuration(
@@ -19,19 +19,28 @@ struct ContentView: View {
         )
     }
 
-    private var flatHeight: CGFloat {
-        WarpLayout.compute(segmentCount: Int(segmentCount), arcHeight: arcHeight).flatHeight
+    var body: some View {
+        TabView(selection: $selection) {
+            uiKitTab
+                .tabItem { Label("UIKit", systemImage: "square.stack.3d.up.fill") }
+                .tag(0)
+
+            swiftUITab
+                .tabItem { Label("SwiftUI", systemImage: "swift") }
+                .tag(1)
+        }
+        .onAppear(perform: makeCards)
     }
 
-    var body: some View {
+    private var uiKitTab: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Text("WarpEffect")
-                    .font(.title2.bold())
+                Text("UIKit source (UIView)")
+                    .font(.title3.bold())
 
                 if let warpCard {
                     WarpEffectView(source: warpCard, configuration: configuration)
-                        .frame(height: flatHeight + 40)
+                        .frame(height: configuration.bandHeight + 40)
                         .background(Color.black)
                         .clipShape(RoundedRectangle(cornerRadius: 16))
                 }
@@ -47,7 +56,29 @@ struct ContentView: View {
             }
             .padding()
         }
-        .onAppear(perform: makeCards)
+    }
+
+    private var swiftUITab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Text("SwiftUI content")
+                    .font(.title3.bold())
+
+                WarpedView(configuration: configuration) {
+                    DemoCardView()
+                }
+                .frame(height: configuration.bandHeight + 40)
+                .background(Color.black)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+
+                Text("Original").font(.headline)
+                DemoCardView()
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+
+                controls
+            }
+            .padding()
+        }
     }
 
     private func makeCards() {
