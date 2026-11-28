@@ -19,17 +19,19 @@ blur) finish the roll.
 - `WarpGeometry` — pure math (arc → chords, `CATransform3D`, both axes),
   **unit-tested** on macOS (16/16).
 - `WarpEffect` — flat part + rolled edge on any of the four edges, edge effects,
+  animated roll in/out (`rollProgress`), App Store–safe mode (`usesPrivateAPIs`),
   UIKit `WarpView`, native SwiftUI `WarpedView`/`.warpEffect` and
   `WarpEffectView` (wraps an existing `UIView`). Compiles for iOS
   (arm64 + x86_64) and **verified on the simulator**: UIKit and SwiftUI content
   render live through portals, curl away from the viewer and join the flat part
-  without seams; all four edges and all three edge effects were checked on
-  screen.
+  without seams; all four edges, all three edge effects, the mid-roll state and
+  the safe mode were checked on screen.
 
 Private API note: the effect relies on the private `_UIPortalView` and, for the
 optional gradient blur, the private `CAFilter`/`CABackdropLayer`, resolved by
 name at runtime. Missing classes degrade gracefully (snapshot slices / no blur).
-Not intended for App Store submission without an App Review risk assessment.
+For App Store submission use `Configuration.usesPrivateAPIs = false`; otherwise
+the private APIs carry the usual review risk.
 
 ## Screenshots
 
@@ -93,9 +95,27 @@ var configuration = WarpView.Configuration(
     edge: .top,              // .top, .bottom, .left, .right
     fadeMask: true,          // fade the tip to transparent
     depthOverlay: 0.3,       // dark depth gradient at the tip; 0 = off
-    edgeBlur: 0              // blur radius at the tip; 0 = off (private filter)
+    edgeBlur: 0,             // blur radius at the tip; 0 = off (private filter)
+    usesPrivateAPIs: true    // false = App Store-safe mode
 )
 ```
+
+Rolling in and out — `rollProgress` is `0` (flat) … `1` (fully rolled);
+`animateRoll(to:duration:)` interpolates with a display link and a smoothstep
+ease, recomputing the layout per frame without rebuilding the portals:
+
+```swift
+warp.animateRoll(to: 0)                       // unroll
+warp.animateRoll(to: 1, duration: 0.5)        // roll back in
+
+// SwiftUI: pass the value and let the view animate the change
+WarpedView(configuration: configuration, rollProgress: rolled ? 1 : 0) { Card() }
+```
+
+App Store–safe mode — `usesPrivateAPIs: false` avoids every private class:
+slices become static snapshots and the edge blur is skipped, so nothing
+private is touched at runtime (static rendering matched the portal version
+pixel-for-pixel on the simulator).
 
 The content is hosted in a `UIHostingController` that becomes the portal
 source, so it stays live — state changes and animations render through the
@@ -134,8 +154,9 @@ warp view (same height for left/right edges).
 
 `Example/WarpDemo` is a SwiftUI app with two tabs — **UIKit** (a `UIView`
 source) and **SwiftUI** (native SwiftUI content, bent via `.warpEffect`) — with
-an edge picker, sliders for segments/arc height/perspective and toggles for the
-fade mask, depth overlay and edge blur. The Xcode project is generated from
+an edge picker, sliders for segments/arc height/perspective/roll, a
+Roll in/out button, and toggles for the fade mask, depth overlay, edge blur and
+App Store–safe mode. The Xcode project is generated from
 `project.yml` and is not committed, so generate it first:
 
 ```bash
@@ -149,7 +170,8 @@ Then in Xcode pick the **WarpDemo** scheme, an iOS simulator, and press **Run**
 (⌘R). Regenerate the project after changing `project.yml` or adding source files.
 
 For scripted screenshots the demo reads launch arguments — e.g.
-`simctl launch … com.warpeffect.WarpDemo -tab-swiftui -edge left -fade 0 -blur 1`.
+`simctl launch … com.warpeffect.WarpDemo -tab-swiftui -edge left -fade 0 -blur 1`
+(also `-progress 0.45`, `-safe 1`, `-animate YES`).
 
 ## What is tested, what is not
 
@@ -160,10 +182,11 @@ For scripted screenshots the demo reads launch arguments — e.g.
   `arcHeight` deep, and the junction staying in the flat plane
   (`Tests/WarpGeometryTests`).
 - Verified on the simulator: flat part + roll for all four edges, both a
-  `UIView` source and native SwiftUI content, and the fade/depth/blur effects
-  (compared on screen with effects toggled).
-- Not yet done: fine slice alignment under extreme arc heights, animation
-  helpers, an App Store–safe mode without private API.
+  `UIView` source and native SwiftUI content, the fade/depth/blur effects
+  (compared on screen with effects toggled), the mid-roll layout
+  (`rollProgress`), the animated roll (frame-by-frame from a recording), and
+  App Store–safe mode (pixel-identical to the portal version at rest).
+- Not yet done: fine slice alignment under extreme arc heights.
 
 ## Roadmap
 
@@ -174,8 +197,8 @@ For scripted screenshots the demo reads launch arguments — e.g.
 - [x] Native SwiftUI content (`WarpedView`, `.warpEffect`)
 - [x] Runnable example (`Example/WarpDemo`, generated via XcodeGen)
 - [x] CI: macOS test job + iOS build job
-- [ ] Animation helpers (e.g. roll in/out)
-- [ ] App Store–safe mode without private API
+- [x] Animation helpers (roll in/out)
+- [x] App Store–safe mode without private API
 
 ## Attribution
 

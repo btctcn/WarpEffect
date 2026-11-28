@@ -25,6 +25,18 @@ public final class WarpHostView: UIView {
 
     var onNaturalSizeChange: ((CGSize) -> Void)?
 
+    /// `1` is fully rolled; changes animate smoothly.
+    var rollProgress: CGFloat = 1 {
+        didSet {
+            guard rollProgress != oldValue else { return }
+            if window == nil {
+                warp.rollProgress = rollProgress
+            } else {
+                warp.animateRoll(to: rollProgress)
+            }
+        }
+    }
+
     private let host: UIHostingController<AnyView>
     private let warp: WarpView
     private var reportedNaturalSize: CGSize?
@@ -47,6 +59,7 @@ public final class WarpHostView: UIView {
         // The source has no superview yet, so `WarpView` attaches it at alpha 0
         // and shows its content only through the portals.
         warp.sourceView = host.view
+        warp.rollProgress = rollProgress
     }
 
     @available(*, unavailable)
@@ -139,23 +152,28 @@ public final class WarpHostView: UIView {
 public struct WarpedView<Content: View>: UIViewRepresentable {
     private let content: Content
     private let configuration: WarpView.Configuration
+    private let rollProgress: CGFloat
     private let onNaturalSizeChange: ((CGSize) -> Void)?
 
     public init(
         configuration: WarpView.Configuration = WarpView.Configuration(),
+        rollProgress: CGFloat = 1,
         @ViewBuilder content: () -> Content
     ) {
         self.configuration = configuration
+        self.rollProgress = rollProgress
         self.content = content()
         self.onNaturalSizeChange = nil
     }
 
     init(
         configuration: WarpView.Configuration,
+        rollProgress: CGFloat,
         content: Content,
         onNaturalSizeChange: @escaping (CGSize) -> Void
     ) {
         self.configuration = configuration
+        self.rollProgress = rollProgress
         self.content = content
         self.onNaturalSizeChange = onNaturalSizeChange
     }
@@ -163,11 +181,13 @@ public struct WarpedView<Content: View>: UIViewRepresentable {
     public func makeUIView(context: Context) -> WarpHostView {
         let view = WarpHostView(content: content, configuration: configuration)
         view.onNaturalSizeChange = onNaturalSizeChange
+        view.rollProgress = rollProgress
         return view
     }
 
     public func updateUIView(_ uiView: WarpHostView, context: Context) {
         uiView.onNaturalSizeChange = onNaturalSizeChange
+        uiView.rollProgress = rollProgress
         uiView.configuration = configuration
         uiView.setContent(AnyView(content))
     }
@@ -183,8 +203,11 @@ public extension View {
     /// the content plus the roll.
     ///
     ///     Card().warpEffect(configuration: .init(arcHeight: 70))
-    func warpEffect(configuration: WarpView.Configuration = WarpView.Configuration()) -> some View {
-        WarpedEffectView(content: self, configuration: configuration)
+    func warpEffect(
+        configuration: WarpView.Configuration = WarpView.Configuration(),
+        rollProgress: CGFloat = 1
+    ) -> some View {
+        WarpedEffectView(content: self, configuration: configuration, rollProgress: rollProgress)
     }
 }
 
@@ -194,11 +217,13 @@ public extension View {
 private struct WarpedEffectView<Content: View>: View {
     let content: Content
     let configuration: WarpView.Configuration
+    let rollProgress: CGFloat
     @State private var naturalSize: CGSize?
 
     var body: some View {
         WarpedView(
             configuration: configuration,
+            rollProgress: rollProgress,
             content: content,
             onNaturalSizeChange: { size in
                 if naturalSize != size { naturalSize = size }
