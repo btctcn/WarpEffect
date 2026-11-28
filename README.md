@@ -25,6 +25,15 @@ Private API note: the effect relies on the private `_UIPortalView`, resolved by
 name at runtime. It has a snapshot fallback when the class is unavailable. Not
 intended for App Store submission without an App Review risk assessment.
 
+## Screenshots
+
+Both from the demo app: the same bend over a UIKit `UIView` source and over
+native SwiftUI content.
+
+| UIKit source | SwiftUI content |
+| --- | --- |
+| ![UIKit tab](Screenshots/uikit.png) | ![SwiftUI tab](Screenshots/swiftui.png) |
+
 ## Architecture
 
 ```
