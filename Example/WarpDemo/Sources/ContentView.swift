@@ -6,16 +6,56 @@ struct ContentView: View {
     @State private var segmentCount: Double = 12
     @State private var arcHeight: Double = 80
     @State private var perspective: Double = 250
+    @State private var edge: WarpView.Edge = .top
+    @State private var fadeMask = true
+    @State private var depthOverlay = true
+    @State private var edgeBlur = false
     @State private var warpCard: UIView?
     @State private var originalCard: UIView?
     @State private var selection = ProcessInfo.processInfo.arguments.contains("-tab-swiftui") ? 1 : 0
+
+    private let cardHeight: CGFloat = 220
+    private var cardWidth: CGFloat { UIScreen.main.bounds.width - 32 }
+
+    /// Launch arguments for scripted screenshots, e.g.
+    /// `simctl launch … -edge left -fade 0 -depth 0 -blur 1`.
+    init() {
+        let defaults = UserDefaults.standard
+        switch defaults.string(forKey: "edge") {
+        case "bottom": _edge = State(initialValue: .bottom)
+        case "left": _edge = State(initialValue: .left)
+        case "right": _edge = State(initialValue: .right)
+        default: break
+        }
+        if defaults.object(forKey: "fade") != nil { _fadeMask = State(initialValue: defaults.bool(forKey: "fade")) }
+        if defaults.object(forKey: "depth") != nil { _depthOverlay = State(initialValue: defaults.bool(forKey: "depth")) }
+        if defaults.object(forKey: "blur") != nil { _edgeBlur = State(initialValue: defaults.bool(forKey: "blur")) }
+    }
 
     private var configuration: WarpView.Configuration {
         WarpView.Configuration(
             segmentCount: Int(segmentCount),
             arcHeight: arcHeight,
             perspective: perspective,
-            sign: 1
+            edge: edge,
+            fadeMask: fadeMask,
+            depthOverlay: depthOverlay ? 0.3 : 0,
+            edgeBlur: edgeBlur ? 8 : 0
+        )
+    }
+
+    /// The warp view compresses `bandHeight` points of the card into
+    /// `arcHeight`, so its frame is the content extent minus the compression.
+    private var warpSize: CGSize {
+        if configuration.axis == .vertical {
+            return CGSize(
+                width: configuration.warpExtent(forContentExtent: cardWidth),
+                height: cardHeight
+            )
+        }
+        return CGSize(
+            width: cardWidth,
+            height: configuration.warpExtent(forContentExtent: cardHeight)
         )
     }
 
@@ -40,7 +80,7 @@ struct ContentView: View {
 
                 if let warpCard {
                     WarpEffectView(source: warpCard, configuration: configuration)
-                        .frame(height: configuration.bandHeight + 40)
+                        .frame(width: warpSize.width, height: warpSize.height)
                         .background(Color.black)
                         .clipShape(RoundedRectangle(cornerRadius: 16))
                 }
@@ -48,7 +88,7 @@ struct ContentView: View {
                 Text("Original").font(.headline)
                 if let originalCard {
                     CardView(view: originalCard)
-                        .frame(height: 220)
+                        .frame(width: cardWidth, height: cardHeight)
                         .clipShape(RoundedRectangle(cornerRadius: 16))
                 }
 
@@ -64,15 +104,14 @@ struct ContentView: View {
                 Text("SwiftUI content")
                     .font(.title3.bold())
 
-                WarpedView(configuration: configuration) {
-                    DemoCardView()
-                }
-                .frame(height: configuration.bandHeight + 40)
-                .background(Color.black)
-                .clipShape(RoundedRectangle(cornerRadius: 16))
+                DemoCardView()
+                    .warpEffect(configuration: configuration)
+                    .background(Color.black)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
 
                 Text("Original").font(.headline)
                 DemoCardView()
+                    .frame(width: cardWidth)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
 
                 controls
@@ -83,17 +122,29 @@ struct ContentView: View {
 
     private func makeCards() {
         guard warpCard == nil else { return }
-        let width = UIScreen.main.bounds.width - 32
-        warpCard = DemoCard.make(width: width)
-        originalCard = DemoCard.make(width: width)
+        warpCard = DemoCard.make(width: cardWidth)
+        originalCard = DemoCard.make(width: cardWidth)
     }
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: 12) {
+            Picker("Edge", selection: $edge) {
+                Text("Top").tag(WarpView.Edge.top)
+                Text("Bottom").tag(WarpView.Edge.bottom)
+                Text("Left").tag(WarpView.Edge.left)
+                Text("Right").tag(WarpView.Edge.right)
+            }
+            .pickerStyle(.segmented)
+
             slider("Segments", value: $segmentCount, range: 2...24, format: "%.0f")
             slider("Arc height", value: $arcHeight, range: 20...140, format: "%.0f")
             slider("Perspective", value: $perspective, range: 100...1000, format: "%.0f")
+
+            Toggle("Fade mask", isOn: $fadeMask)
+            Toggle("Depth overlay", isOn: $depthOverlay)
+            Toggle("Edge blur", isOn: $edgeBlur)
         }
+        .font(.footnote)
     }
 
     private func slider(

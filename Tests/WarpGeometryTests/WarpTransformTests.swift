@@ -44,51 +44,96 @@ final class WarpTransformTests: XCTestCase {
         XCTAssertEqual(far.m34, (1.0 / 1000) * cos(segment.angle), accuracy: 1e-12)
     }
 
-    /// A point on a segment's rect, offset `dy` from the rect's center, in the
-    /// segment layer's space (row-vector convention: `p' = [0, dy, 0, 1] · M`).
-    private func transformedOffset(_ t: CATransform3D, dy: CGFloat) -> [CGFloat] {
-        [t.m21 * dy + t.m41,
-         t.m22 * dy + t.m42,
-         t.m23 * dy + t.m43,
-         t.m24 * dy + t.m44]
+    /// A point on a segment's rect, offset `(dx, dy)` from the rect's center,
+    /// in the segment layer's space (row-vector convention:
+    /// `p' = [dx, dy, 0, 1] · M`).
+    private func transformed(_ t: CATransform3D, dx: CGFloat = 0, dy: CGFloat = 0) -> [CGFloat] {
+        [t.m11 * dx + t.m21 * dy + t.m41,
+         t.m12 * dx + t.m22 * dy + t.m42,
+         t.m13 * dx + t.m23 * dy + t.m43,
+         t.m14 * dx + t.m24 * dy + t.m44]
+    }
+
+    /// Edge offsets along the bend axis: horizontal bands extend in y,
+    /// vertical bands in x.
+    private func offset(_ distance: CGFloat, axis: WarpAxis) -> (dx: CGFloat, dy: CGFloat) {
+        axis == .vertical ? (distance, 0) : (0, distance)
     }
 
     func testAdjacentChordsShareEdges() {
         for sign: CGFloat in [1, -1] {
-            let layout = WarpLayout.compute(segmentCount: 9, arcHeight: 60)
-            let builder = WarpTransform(perspective: 250, sign: sign)
-            let transforms = layout.segments.map { builder.transform(for: $0, arcHeight: layout.arcHeight) }
+            for axis in [WarpAxis.horizontal, .vertical] {
+                let layout = WarpLayout.compute(segmentCount: 9, arcHeight: 60)
+                let builder = WarpTransform(perspective: 250, sign: sign)
+                let transforms = layout.segments.map {
+                    builder.transform(for: $0, arcHeight: layout.arcHeight, axis: axis)
+                }
 
-            // Every container has the same center and size, so the seam is a
-            // single shared edge: if the chords did not line up exactly, the
-            // background would show through as thin black stripes. A mirrored
-            // strip (`sign = -1`) lays the content edges the other way round,
-            // so the meeting pair swaps.
-            for index in 0..<(transforms.count - 1) {
-                let length = layout.segments[index].length
-                let bottom = transformedOffset(transforms[index], dy: length / 2)
-                let top = transformedOffset(transforms[index], dy: -length / 2)
-                let nextBottom = transformedOffset(transforms[index + 1], dy: length / 2)
-                let nextTop = transformedOffset(transforms[index + 1], dy: -length / 2)
-                let (tail, head) = sign > 0 ? (bottom, nextTop) : (top, nextBottom)
-                for (a, b) in zip(tail, head) {
-                    XCTAssertEqual(a, b, accuracy: 1e-9, "seam \(index)/\(index + 1), sign \(sign)")
+                // Every container has the same center and size, so the seam is
+                // a single shared edge: if the chords did not line up exactly,
+                // the background would show through as thin black stripes. A
+                // mirrored strip (`sign = -1`) lays the content edges the other
+                // way round, so the meeting pair swaps.
+                for index in 0..<(transforms.count - 1) {
+                    let length = layout.segments[index].length
+                    let start = offset(length / 2, axis: axis)
+                    let end = offset(-length / 2, axis: axis)
+                    let tail = transformed(transforms[index], dx: start.dx, dy: start.dy)
+                    let head = transformed(transforms[index + 1], dx: end.dx, dy: end.dy)
+                    let nextStart = transformed(transforms[index + 1], dx: start.dx, dy: start.dy)
+                    let mirrorTail = transformed(transforms[index], dx: end.dx, dy: end.dy)
+                    let (a, b) = sign > 0 ? (tail, head) : (mirrorTail, nextStart)
+                    for (x, y) in zip(a, b) {
+                        XCTAssertEqual(x, y, accuracy: 1e-9, "seam \(index)/\(index + 1), sign \(sign), \(axis)")
+                    }
                 }
             }
         }
     }
 
-    func testFirstChordStartsAtTheArcPoint() {
-        let layout = WarpLayout.compute(segmentCount: 9, arcHeight: 60)
-        let first = layout.segments[0]
-        let t = WarpTransform(perspective: 250, sign: 1).transform(for: first, arcHeight: layout.arcHeight)
+    func testFirstChordTipRecedesByTheArcHeight() {
+        for axis in [WarpAxis.horizontal, .vertical] {
+            let layout = WarpLayout.compute(segmentCount: 9, arcHeight: 60)
+            let first = layout.segments[0]
+            let t = WarpTransform(perspective: 250, sign: 1)
+                .transform(for: first, arcHeight: layout.arcHeight, axis: axis)
 
-        // Segment 0 starts at the top of the arc `(0, 1)`, i.e. `(y: 0, z: 0)`,
-        // so its top edge must land exactly there.
-        let edge = transformedOffset(t, dy: -first.length / 2)
-        XCTAssertEqual(edge[0], 0, accuracy: 1e-9)
-        XCTAssertEqual(edge[1], 0, accuracy: 1e-9)
-        XCTAssertEqual(edge[2], 0, accuracy: 1e-9)
-        XCTAssertEqual(edge[3], 1, accuracy: 1e-9)
+            // Segment 0 is the rolled tip: it sits at the band origin but
+            // `arcHeight` deep, so the sheet curves away from the viewer and
+            // the homogeneous w picks up the depth.
+            let edge = offset(-first.length / 2, axis: axis)
+            let point = transformed(t, dx: edge.dx, dy: edge.dy)
+            let w = 1 + layout.arcHeight / 250
+            for (component, expected) in zip(point, [CGFloat(0), 0, layout.arcHeight, w]) {
+                XCTAssertEqual(component, expected, accuracy: 1e-9, "\(axis)")
+            }
+        }
+    }
+
+    func testLastChordJunctionStaysInTheFlatPlane() {
+        let layout = WarpLayout.compute(segmentCount: 9, arcHeight: 60)
+        let last = layout.segments[layout.segments.count - 1]
+        let t = WarpTransform(perspective: 250, sign: 1).transform(for: last, arcHeight: layout.arcHeight)
+
+        // The far edge of the band is where the flat content continues, so it
+        // must lie in the plane `z = 0` and exactly `arcHeight` from the tip.
+        let point = transformed(t, dy: last.length / 2)
+        XCTAssertEqual(point[1], layout.arcHeight, accuracy: 1e-9)
+        XCTAssertEqual(point[2], 0, accuracy: 1e-9)
+    }
+
+    func testVerticalAxisIsHorizontalAxisWithXAndYSwapped() {
+        let layout = WarpLayout.compute(segmentCount: 7, arcHeight: 50)
+        let builder = WarpTransform(perspective: 250, sign: 1)
+        for segment in layout.segments {
+            let horizontal = builder.transform(for: segment, arcHeight: layout.arcHeight)
+            let vertical = builder.transform(for: segment, arcHeight: layout.arcHeight, axis: .vertical)
+            let h = transformed(horizontal, dy: 12)
+            let v = transformed(vertical, dx: 12)
+            XCTAssertEqual(v[0], h[1], accuracy: 1e-12)
+            XCTAssertEqual(v[1], h[0], accuracy: 1e-12)
+            XCTAssertEqual(v[2], h[2], accuracy: 1e-12)
+            XCTAssertEqual(v[3], h[3], accuracy: 1e-12)
+        }
     }
 }

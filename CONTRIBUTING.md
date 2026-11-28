@@ -17,8 +17,9 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 
 - `WarpGeometry` must stay free of UIKit so it keeps building/testing on macOS.
 - UIKit code lives behind `#if canImport(UIKit)` in the `WarpEffect` target.
-- Private API (`_UIPortalView`) is accessed through `PortalRuntime` only, by
-  runtime name lookup — never link a private symbol.
+- Private API (`_UIPortalView`, and `CAFilter`/`CABackdropLayer` for the blur)
+  is accessed through `PortalRuntime`/`EdgeFilterRuntime` only, by runtime name
+  lookup — never link a private symbol.
 - Every new piece of geometry math needs a unit test with a worked example.
 
 ## Licensing

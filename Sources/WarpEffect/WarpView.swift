@@ -3,41 +3,81 @@ import UIKit
 import QuartzCore
 import WarpGeometry
 
-/// A view that bends the top of its content into a 3D cylindrical roll.
+/// A view that bends one edge of its content into a 3D cylindrical roll.
 ///
-/// The content is split into horizontal slices; each slice lives in its own
-/// clipped container that shows its band of the source through a portal and is
-/// placed on a quarter-circle arc with `CATransform3D`. Compositing happens in
-/// the render server, so the slices stay live without per-frame snapshots.
+/// The content is split into a flat part and a bent band at the configured
+/// edge. The band is cut into slices; each slice shows its strip of the source
+/// through a portal and is placed on a quarter-circle arc with
+/// `CATransform3D`. Compositing happens in the render server, so everything
+/// stays live without per-frame snapshots.
 @MainActor
 public final class WarpView: UIView {
+
+    /// The edge of the content that rolls away.
+    public enum Edge: Sendable, Hashable, CaseIterable {
+        case top, bottom, left, right
+    }
 
     public struct Configuration: Sendable, Equatable {
         /// Number of chords the arc is split into. More = smoother bend.
         public var segmentCount: Int
-        /// Height the bend occupies. Controls how much the edge rolls.
+        /// Radius of the quarter circle — how much room the roll takes.
         public var arcHeight: CGFloat
         /// Perspective viewing distance; the perspective term is `1 / perspective`.
         public var perspective: CGFloat
-        /// `+1` bends one edge, `-1` mirrors it.
-        public var sign: CGFloat
+        /// The edge that bends into the roll.
+        public var edge: Edge
+        /// Fade the rolled band to transparent towards its tip.
+        public var fadeMask: Bool
+        /// Opacity of the dark depth gradient at the tip; `0` disables it.
+        public var depthOverlay: CGFloat
+        /// Blur radius at the tip; `0` disables it. Uses a private
+        /// `gaussianBlur` CA filter on a backdrop layer and is skipped when
+        /// the private classes are unavailable.
+        public var edgeBlur: CGFloat
 
         public init(
             segmentCount: Int = 8,
             arcHeight: CGFloat = 60,
             perspective: CGFloat = 250,
-            sign: CGFloat = 1
+            edge: Edge = .top,
+            fadeMask: Bool = true,
+            depthOverlay: CGFloat = 0.3,
+            edgeBlur: CGFloat = 0
         ) {
             self.segmentCount = segmentCount
             self.arcHeight = arcHeight
             self.perspective = perspective
-            self.sign = sign
+            self.edge = edge
+            self.fadeMask = fadeMask
+            self.depthOverlay = depthOverlay
+            self.edgeBlur = edgeBlur
         }
 
-        /// Height the bent band occupies when laid out flat — the natural
-        /// height of a warp view for this configuration.
+        /// `+1` rolls from the leading edge (top/left), `-1` from the trailing
+        /// one (bottom/right).
+        public var sign: CGFloat {
+            edge == .bottom || edge == .right ? -1 : 1
+        }
+
+        /// Orientation of the bands: horizontal for top/bottom, vertical for
+        /// left/right.
+        public var axis: WarpAxis {
+            edge == .left || edge == .right ? .vertical : .horizontal
+        }
+
+        /// Height the bent band occupies when laid out flat — the sum of the
+        /// chord lengths.
         public var bandHeight: CGFloat {
             WarpLayout.compute(segmentCount: segmentCount, arcHeight: arcHeight).flatHeight
+        }
+
+        /// Extent the whole effect occupies across the bend for content of
+        /// `extent` points: the flat part plus the rolled band. The band
+        /// compresses `bandHeight` points of content into `arcHeight`; its
+        /// junction edge stays in the plane of the flat part.
+        public func warpExtent(forContentExtent extent: CGFloat) -> CGFloat {
+            max(arcHeight, arcHeight + extent - bandHeight)
         }
     }
 
@@ -50,8 +90,16 @@ public final class WarpView: UIView {
         didSet { rebuild() }
     }
 
+    private let bentArea = UIView()
+    private let flatContainer = UIView()
+    private let fadeMaskLayer = CAGradientLayer()
+    private let depthLayer = CAGradientLayer()
+    private let blurMaskLayer = CAGradientLayer()
+    private var blurLayer: CALayer?
+
     private var segmentViews: [UIView] = []
     private var sliceViews: [UIView] = []
+    private var flatPortal: UIView?
     private weak var attachedSource: UIView?
 
     public init(sourceView: UIView? = nil, configuration: Configuration = Configuration()) {
@@ -60,6 +108,13 @@ public final class WarpView: UIView {
         super.init(frame: .zero)
         clipsToBounds = false
         layer.masksToBounds = false
+
+        bentArea.backgroundColor = .clear
+        flatContainer.backgroundColor = .clear
+        flatContainer.clipsToBounds = true
+        addSubview(bentArea)
+        addSubview(flatContainer)
+
         rebuild()
     }
 
@@ -77,6 +132,13 @@ public final class WarpView: UIView {
         segmentViews.forEach { $0.removeFromSuperview() }
         segmentViews.removeAll()
         sliceViews.removeAll()
+        flatPortal?.removeFromSuperview()
+        flatPortal = nil
+        bentArea.layer.mask = nil
+        bentArea.layer.filters = nil
+        depthLayer.removeFromSuperlayer()
+        blurLayer?.removeFromSuperlayer()
+        blurLayer = nil
 
         guard let source = sourceView else { setNeedsLayout(); return }
 
@@ -95,12 +157,24 @@ public final class WarpView: UIView {
             container.backgroundColor = .clear
             container.clipsToBounds = true
             container.addSubview(slice)
-            container.layer.transform = transform.transform(for: segment, arcHeight: layout.arcHeight)
+            container.layer.transform = transform.transform(
+                for: segment,
+                arcHeight: layout.arcHeight,
+                axis: configuration.axis
+            )
 
-            addSubview(container)
+            bentArea.addSubview(container)
             segmentViews.append(container)
             sliceViews.append(slice)
         }
+
+        if let flat = makeSlice(for: source) {
+            flatContainer.addSubview(flat)
+            flatPortal = flat
+        }
+
+        bentArea.layer.addSublayer(depthLayer)
+        configureEdgeEffects()
 
         setNeedsLayout()
     }
@@ -131,36 +205,151 @@ public final class WarpView: UIView {
         return source.snapshotView(afterScreenUpdates: true)
     }
 
+    // MARK: - Edge effects
+
+    private func configureEdgeEffects() {
+        let (start, end) = gradientPoints(for: configuration.edge)
+        fadeMaskLayer.frame = bentArea.bounds
+        fadeMaskLayer.colors = [UIColor.clear.cgColor, UIColor.white.cgColor]
+        fadeMaskLayer.locations = [0, 0.55]
+        fadeMaskLayer.startPoint = start
+        fadeMaskLayer.endPoint = end
+        bentArea.layer.mask = configuration.fadeMask ? fadeMaskLayer : nil
+
+        depthLayer.frame = bentArea.bounds
+        depthLayer.colors = [
+            UIColor.black.withAlphaComponent(configuration.depthOverlay).cgColor,
+            UIColor.clear.cgColor,
+        ]
+        depthLayer.locations = [0, 0.6]
+        depthLayer.startPoint = start
+        depthLayer.endPoint = end
+        depthLayer.isHidden = configuration.depthOverlay <= 0
+    }
+
+    /// Gradient blur at the tip: a blurred backdrop over the slices, faded out
+    /// towards the flat junction with a gradient mask, so the sharp slices
+    /// cross-fade into the blurred copy.
+    private func updateEdgeBlur(size: CGSize) {
+        blurLayer?.removeFromSuperlayer()
+        blurLayer = nil
+        guard configuration.edgeBlur > 0, size.width >= 1, size.height >= 1 else { return }
+
+        let (start, end) = gradientPoints(for: configuration.edge)
+        guard let backdrop = EdgeFilterRuntime.makeBackdropLayer(),
+              let filter = EdgeFilterRuntime.makeBlur(radius: configuration.edgeBlur)
+        else { return }
+
+        blurMaskLayer.frame = CGRect(origin: .zero, size: size)
+        blurMaskLayer.colors = [UIColor.white.cgColor, UIColor.clear.cgColor]
+        blurMaskLayer.locations = [0, 0.6]
+        blurMaskLayer.startPoint = start
+        blurMaskLayer.endPoint = end
+
+        backdrop.frame = CGRect(origin: .zero, size: size)
+        backdrop.filters = [filter]
+        backdrop.mask = blurMaskLayer
+        bentArea.layer.addSublayer(backdrop)
+        blurLayer = backdrop
+    }
+
+    /// Gradient runs from the rolled tip (transparent) towards the flat part.
+    private func gradientPoints(for edge: Edge) -> (CGPoint, CGPoint) {
+        switch edge {
+        case .top: return (CGPoint(x: 0.5, y: 0), CGPoint(x: 0.5, y: 1))
+        case .bottom: return (CGPoint(x: 0.5, y: 1), CGPoint(x: 0.5, y: 0))
+        case .left: return (CGPoint(x: 0, y: 0.5), CGPoint(x: 1, y: 0.5))
+        case .right: return (CGPoint(x: 1, y: 0.5), CGPoint(x: 0, y: 0.5))
+        }
+    }
+
+    // MARK: - Layout
+
     private func layoutSegments() {
-        guard !segmentViews.isEmpty, let source = sourceView else { return }
+        let width = bounds.width
+        let height = bounds.height
+        guard !segmentViews.isEmpty, let source = sourceView, width > 0, height > 0 else { return }
 
         let layout = WarpLayout.compute(
             segmentCount: configuration.segmentCount,
             arcHeight: configuration.arcHeight
         )
-        let width = bounds.width
-        // The portal shows the source 1:1, so the source width should match the
-        // warp width for slices to line up; height comes from the source.
-        let sourceHeight = source.bounds.height > 0 ? source.bounds.height : bounds.height
+        let arc = layout.arcHeight
+        let flatHeight = layout.flatHeight
+        let vertical = configuration.axis == .vertical
 
-        // Every segment is based at the same spot; the 3D transform places it on
-        // the arc. Each segment clips the source band [flatY, flatY + length).
-        // The container's center (the transform's anchor) sits at the band's
-        // origin so the transform alone positions the chord midpoint on the arc.
-        var flatY: CGFloat = 0
+        let sourceAcross = vertical ? source.bounds.width : source.bounds.height
+        // Until the source is sized, fall back to what the view can show.
+        let acrossExtent = sourceAcross > 0 ? sourceAcross : (vertical ? width : height)
+
+        let bandRect: CGRect
+        let flatRect: CGRect
+        let along: CGFloat
+        switch configuration.edge {
+        case .top:
+            bandRect = CGRect(x: 0, y: 0, width: width, height: min(arc, height))
+            flatRect = CGRect(x: 0, y: bandRect.maxY, width: width, height: max(0, height - bandRect.maxY))
+            along = width
+        case .bottom:
+            bandRect = CGRect(x: 0, y: max(0, height - arc), width: width, height: min(arc, height))
+            flatRect = CGRect(x: 0, y: 0, width: width, height: max(0, height - bandRect.height))
+            along = width
+        case .left:
+            bandRect = CGRect(x: 0, y: 0, width: min(arc, width), height: height)
+            flatRect = CGRect(x: bandRect.maxX, y: 0, width: max(0, width - bandRect.maxX), height: height)
+            along = height
+        case .right:
+            bandRect = CGRect(x: max(0, width - arc), y: 0, width: min(arc, width), height: height)
+            flatRect = CGRect(x: 0, y: 0, width: max(0, width - bandRect.width), height: height)
+            along = height
+        }
+
+        bentArea.frame = bandRect
+        fadeMaskLayer.frame = bentArea.bounds
+        depthLayer.frame = bentArea.bounds
+        updateEdgeBlur(size: bandRect.size)
+
+        // The leading edge of the band shows the first `length` points of the
+        // source; the trailing one shows the last points (the content is
+        // mirrored across the band). The tip chord is the first one, so the
+        // trailing order starts one chord further in.
+        let firstChord = layout.segments.first?.length ?? 0
+        var acrossOffset = configuration.sign > 0 ? 0 : max(0, acrossExtent - firstChord)
+
         for (index, container) in segmentViews.enumerated() {
+            guard layout.segments.indices.contains(index) else { continue }
             let segment = layout.segments[index]
-            container.bounds = CGRect(x: 0, y: 0, width: width, height: segment.length)
-            container.center = CGPoint(x: width / 2, y: 0)
-            if sliceViews.indices.contains(index) {
-                sliceViews[index].frame = CGRect(
-                    x: 0,
-                    y: -flatY,
-                    width: width,
-                    height: sourceHeight
-                )
+            let acrossOrigin = configuration.sign > 0 ? 0 : (vertical ? bandRect.width : bandRect.height)
+
+            if vertical {
+                container.bounds = CGRect(x: 0, y: 0, width: segment.length, height: along)
+                container.center = CGPoint(x: acrossOrigin, y: along / 2)
+            } else {
+                container.bounds = CGRect(x: 0, y: 0, width: along, height: segment.length)
+                container.center = CGPoint(x: along / 2, y: acrossOrigin)
             }
-            flatY += segment.length
+
+            if sliceViews.indices.contains(index) {
+                if vertical {
+                    sliceViews[index].frame = CGRect(x: -acrossOffset, y: 0, width: acrossExtent, height: along)
+                } else {
+                    sliceViews[index].frame = CGRect(x: 0, y: -acrossOffset, width: along, height: acrossExtent)
+                }
+            }
+
+            acrossOffset += configuration.sign > 0 ? segment.length : -segment.length
+        }
+
+        flatContainer.frame = flatRect
+        flatContainer.isHidden = flatRect.width <= 0 || flatRect.height <= 0
+        if let flatPortal {
+            if vertical {
+                let offset = configuration.sign > 0 ? flatHeight : 0
+                flatPortal.frame = CGRect(x: -offset, y: 0, width: acrossExtent, height: along)
+            } else {
+                let offset = configuration.sign > 0 ? flatHeight : 0
+                flatPortal.frame = CGRect(x: 0, y: -offset, width: along, height: acrossExtent)
+            }
         }
     }
 }

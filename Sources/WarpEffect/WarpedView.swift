@@ -7,8 +7,11 @@ import WarpGeometry
 /// portal source. The content keeps its state and animations — the slices show
 /// it live, not as a snapshot.
 ///
-/// The content is laid out at the host's width and its own intrinsic height
-/// (but at least the bent band's height), starting from the top edge.
+/// The band compresses `bandHeight` points of content into `arcHeight`, so the
+/// hosted content is laid out at the extent that was compressed (for a top
+/// edge: `bounds.height - arcHeight + bandHeight` tall, at least for a frame
+/// sized via `warpExtent(forContentExtent:)`). The leading edge of the content
+/// bends; the rest shows flat.
 @MainActor
 public final class WarpHostView: UIView {
 
@@ -20,8 +23,11 @@ public final class WarpHostView: UIView {
         }
     }
 
+    var onNaturalSizeChange: ((CGSize) -> Void)?
+
     private let host: UIHostingController<AnyView>
     private let warp: WarpView
+    private var reportedNaturalSize: CGSize?
 
     public init<Content: View>(
         content: Content,
@@ -61,12 +67,38 @@ public final class WarpHostView: UIView {
     public override func layoutSubviews() {
         super.layoutSubviews()
         let width = bounds.width
-        guard width > 0 else { return }
+        let height = bounds.height
+        guard width > 0, height > 0 else { return }
 
-        let bandHeight = configuration.bandHeight
-        let contentHeight = max(intrinsicContentHeight(forWidth: width), bandHeight)
-        host.view.frame = CGRect(x: 0, y: 0, width: width, height: contentHeight)
+        let vertical = configuration.axis == .vertical
+        let contentSize: CGSize
+        if vertical {
+            // The width was compressed by the band; lay the content out at
+            // its uncompressed width.
+            let contentWidth = max(0, width - configuration.arcHeight + configuration.bandHeight)
+            let contentHeight = max(intrinsicContentHeight(forWidth: contentWidth), height)
+            contentSize = CGSize(width: contentWidth, height: contentHeight)
+        } else {
+            let contentHeight = max(intrinsicContentHeight(forWidth: width), configuration.bandHeight)
+            contentSize = CGSize(width: width, height: contentHeight)
+        }
+
+        host.view.frame = CGRect(origin: .zero, size: contentSize)
         warp.frame = bounds
+
+        let natural = vertical
+            ? CGSize(
+                width: configuration.warpExtent(forContentExtent: contentSize.width),
+                height: contentSize.height
+            )
+            : CGSize(
+                width: contentSize.width,
+                height: configuration.warpExtent(forContentExtent: contentSize.height)
+            )
+        if natural != reportedNaturalSize {
+            reportedNaturalSize = natural
+            onNaturalSizeChange?(natural)
+        }
     }
 
     /// Tears down the child view controller when SwiftUI releases the view.
@@ -96,18 +128,18 @@ public final class WarpHostView: UIView {
     }
 }
 
-/// SwiftUI container that bends arbitrary SwiftUI content into the 3D roll.
+/// SwiftUI container that bends one edge of arbitrary SwiftUI content into the
+/// 3D roll.
 ///
 ///     WarpedView(configuration: .init(segmentCount: 10, arcHeight: 70)) {
 ///         Card()
 ///     }
-///
-/// The view occupies the band's flat height by default; add `.frame(height:)`
-/// for padding around the bent band.
+///     .frame(width: cardWidth, height: configuration.warpExtent(forContentExtent: cardHeight))
 @available(iOS 13.0, macOS 10.15, *)
 public struct WarpedView<Content: View>: UIViewRepresentable {
     private let content: Content
     private let configuration: WarpView.Configuration
+    private let onNaturalSizeChange: ((CGSize) -> Void)?
 
     public init(
         configuration: WarpView.Configuration = WarpView.Configuration(),
@@ -115,13 +147,27 @@ public struct WarpedView<Content: View>: UIViewRepresentable {
     ) {
         self.configuration = configuration
         self.content = content()
+        self.onNaturalSizeChange = nil
+    }
+
+    init(
+        configuration: WarpView.Configuration,
+        content: Content,
+        onNaturalSizeChange: @escaping (CGSize) -> Void
+    ) {
+        self.configuration = configuration
+        self.content = content
+        self.onNaturalSizeChange = onNaturalSizeChange
     }
 
     public func makeUIView(context: Context) -> WarpHostView {
-        WarpHostView(content: content, configuration: configuration)
+        let view = WarpHostView(content: content, configuration: configuration)
+        view.onNaturalSizeChange = onNaturalSizeChange
+        return view
     }
 
     public func updateUIView(_ uiView: WarpHostView, context: Context) {
+        uiView.onNaturalSizeChange = onNaturalSizeChange
         uiView.configuration = configuration
         uiView.setContent(AnyView(content))
     }
@@ -133,12 +179,35 @@ public struct WarpedView<Content: View>: UIViewRepresentable {
 
 @available(iOS 13.0, macOS 10.15, *)
 public extension View {
-    /// Bends the top edge of this view into the 3D roll.
+    /// Bends one edge of this view into the 3D roll. The view sizes itself to
+    /// the content plus the roll.
     ///
     ///     Card().warpEffect(configuration: .init(arcHeight: 70))
     func warpEffect(configuration: WarpView.Configuration = WarpView.Configuration()) -> some View {
-        WarpedView(configuration: configuration) { self }
-            .frame(height: configuration.bandHeight)
+        WarpedEffectView(content: self, configuration: configuration)
+    }
+}
+
+/// Self-sizing wrapper: `WarpHostView` reports the natural extent (content
+/// plus the roll) and the frame follows it.
+@available(iOS 13.0, macOS 10.15, *)
+private struct WarpedEffectView<Content: View>: View {
+    let content: Content
+    let configuration: WarpView.Configuration
+    @State private var naturalSize: CGSize?
+
+    var body: some View {
+        WarpedView(
+            configuration: configuration,
+            content: content,
+            onNaturalSizeChange: { size in
+                if naturalSize != size { naturalSize = size }
+            }
+        )
+        // A provisional height lets the host lay out and measure the content;
+        // a flexible height can be proposed as zero and the layout would not
+        // run.
+        .frame(width: naturalSize?.width, height: naturalSize?.height ?? configuration.bandHeight)
     }
 }
 #endif
