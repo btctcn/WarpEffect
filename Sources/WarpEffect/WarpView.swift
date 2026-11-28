@@ -35,6 +35,11 @@ public final class WarpView: UIView {
         /// `gaussianBlur` CA filter on a backdrop layer and is skipped when
         /// the private classes are unavailable.
         public var edgeBlur: CGFloat
+        /// Whether private UIKit/Core Animation classes may be touched
+        /// (`_UIPortalView`, `CAFilter`, `CABackdropLayer`). Set to `false`
+        /// for an App Store–safe mode: slices become static snapshots and the
+        /// edge blur is skipped.
+        public var usesPrivateAPIs: Bool
 
         public init(
             segmentCount: Int = 8,
@@ -43,7 +48,8 @@ public final class WarpView: UIView {
             edge: Edge = .top,
             fadeMask: Bool = true,
             depthOverlay: CGFloat = 0.3,
-            edgeBlur: CGFloat = 0
+            edgeBlur: CGFloat = 0,
+            usesPrivateAPIs: Bool = true
         ) {
             self.segmentCount = segmentCount
             self.arcHeight = arcHeight
@@ -52,6 +58,7 @@ public final class WarpView: UIView {
             self.fadeMask = fadeMask
             self.depthOverlay = depthOverlay
             self.edgeBlur = edgeBlur
+            self.usesPrivateAPIs = usesPrivateAPIs
         }
 
         /// `+1` rolls from the leading edge (top/left), `-1` from the trailing
@@ -90,6 +97,57 @@ public final class WarpView: UIView {
         didSet { rebuild() }
     }
 
+    /// How far the edge is rolled: `0` leaves the content flat, `1` is the
+    /// fully rolled state from the configuration. Animate it with
+    /// `animateRoll(to:duration:)`.
+    public var rollProgress: CGFloat = 1 {
+        didSet {
+            let clamped = min(max(rollProgress, 0), 1)
+            if clamped != rollProgress {
+                rollProgress = clamped
+            } else if rollProgress != oldValue {
+                setNeedsLayout()
+            }
+        }
+    }
+
+    private var rollLink: CADisplayLink?
+    private var rollAnimation: (from: CGFloat, to: CGFloat, start: CFTimeInterval, duration: TimeInterval)?
+
+    /// Interpolates `rollProgress` to `progress` over `duration` seconds with a
+    /// smoothstep easing. The layout is recomputed per frame (no portals are
+    /// rebuilt), so the roll animates without snapshots or view churn.
+    public func animateRoll(to progress: CGFloat, duration: TimeInterval = 0.4) {
+        let target = min(max(progress, 0), 1)
+        rollLink?.invalidate()
+        rollLink = nil
+        rollAnimation = nil
+        guard duration > 0, target != rollProgress else {
+            rollProgress = target
+            return
+        }
+        rollAnimation = (rollProgress, target, CACurrentMediaTime(), duration)
+        let link = CADisplayLink(target: self, selector: #selector(stepRoll(_:)))
+        link.add(to: .main, forMode: .common)
+        rollLink = link
+    }
+
+    @objc private func stepRoll(_ link: CADisplayLink) {
+        guard let animation = rollAnimation else {
+            link.invalidate()
+            rollLink = nil
+            return
+        }
+        let t = min(1, (CACurrentMediaTime() - animation.start) / animation.duration)
+        let eased = t * t * (3 - 2 * t)
+        rollProgress = animation.from + (animation.to - animation.from) * eased
+        if t >= 1 {
+            link.invalidate()
+            rollLink = nil
+            rollAnimation = nil
+        }
+    }
+
     private let bentArea = UIView()
     private let flatContainer = UIView()
     private let fadeMaskLayer = CAGradientLayer()
@@ -121,6 +179,15 @@ public final class WarpView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            rollLink?.invalidate()
+            rollLink = nil
+            rollAnimation = nil
+        }
+    }
+
     public override func layoutSubviews() {
         super.layoutSubviews()
         layoutSegments()
@@ -148,21 +215,13 @@ public final class WarpView: UIView {
             segmentCount: configuration.segmentCount,
             arcHeight: configuration.arcHeight
         )
-        let transform = WarpTransform(perspective: configuration.perspective, sign: configuration.sign)
-
-        for segment in layout.segments {
+        for _ in layout.segments {
             guard let slice = makeSlice(for: source) else { continue }
 
             let container = UIView()
             container.backgroundColor = .clear
             container.clipsToBounds = true
             container.addSubview(slice)
-            container.layer.transform = transform.transform(
-                for: segment,
-                arcHeight: layout.arcHeight,
-                axis: configuration.axis
-            )
-
             bentArea.addSubview(container)
             segmentViews.append(container)
             sliceViews.append(slice)
@@ -196,7 +255,7 @@ public final class WarpView: UIView {
     }
 
     private func makeSlice(for source: UIView) -> UIView? {
-        if let portal = PortalRuntime.make() {
+        if configuration.usesPrivateAPIs, let portal = PortalRuntime.make() {
             PortalRuntime.bind(portal, to: source)
             return portal
         }
@@ -233,7 +292,11 @@ public final class WarpView: UIView {
     private func updateEdgeBlur(size: CGSize) {
         blurLayer?.removeFromSuperlayer()
         blurLayer = nil
-        guard configuration.edgeBlur > 0, size.width >= 1, size.height >= 1 else { return }
+        guard configuration.usesPrivateAPIs,
+              configuration.edgeBlur > 0,
+              size.width >= 1,
+              size.height >= 1
+        else { return }
 
         let (start, end) = gradientPoints(for: configuration.edge)
         guard let backdrop = EdgeFilterRuntime.makeBackdropLayer(),
@@ -272,9 +335,10 @@ public final class WarpView: UIView {
 
         let layout = WarpLayout.compute(
             segmentCount: configuration.segmentCount,
-            arcHeight: configuration.arcHeight
+            arcHeight: configuration.arcHeight * rollProgress
         )
         let arc = layout.arcHeight
+        let transform = WarpTransform(perspective: configuration.perspective, sign: configuration.sign)
         let flatHeight = layout.flatHeight
         let vertical = configuration.axis == .vertical
 
@@ -321,6 +385,11 @@ public final class WarpView: UIView {
             let segment = layout.segments[index]
             let acrossOrigin = configuration.sign > 0 ? 0 : (vertical ? bandRect.width : bandRect.height)
 
+            container.layer.transform = transform.transform(
+                for: segment,
+                arcHeight: layout.arcHeight,
+                axis: configuration.axis
+            )
             if vertical {
                 container.bounds = CGRect(x: 0, y: 0, width: segment.length, height: along)
                 container.center = CGPoint(x: acrossOrigin, y: along / 2)

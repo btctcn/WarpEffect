@@ -10,6 +10,8 @@ struct ContentView: View {
     @State private var fadeMask = true
     @State private var depthOverlay = true
     @State private var edgeBlur = false
+    @State private var roll: Double = 1
+    @State private var safeMode = false
     @State private var warpCard: UIView?
     @State private var originalCard: UIView?
     @State private var selection = ProcessInfo.processInfo.arguments.contains("-tab-swiftui") ? 1 : 0
@@ -18,6 +20,8 @@ struct ContentView: View {
     private var cardWidth: CGFloat { UIScreen.main.bounds.width - 32 }
     private var autoplay = UserDefaults.standard.bool(forKey: "autoplay")
     private let autoplayTimer = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
+    private var animateRoll = UserDefaults.standard.bool(forKey: "animate")
+    private let rollTimer = Timer.publish(every: 1.2, on: .main, in: .common).autoconnect()
 
     /// Launch arguments for scripted screenshots, e.g.
     /// `simctl launch … -edge left -fade 0 -depth 0 -blur 1`.
@@ -32,6 +36,10 @@ struct ContentView: View {
         if defaults.object(forKey: "fade") != nil { _fadeMask = State(initialValue: defaults.bool(forKey: "fade")) }
         if defaults.object(forKey: "depth") != nil { _depthOverlay = State(initialValue: defaults.bool(forKey: "depth")) }
         if defaults.object(forKey: "blur") != nil { _edgeBlur = State(initialValue: defaults.bool(forKey: "blur")) }
+        if defaults.string(forKey: "progress") != nil {
+            _roll = State(initialValue: min(max(defaults.double(forKey: "progress"), 0), 1))
+        }
+        if defaults.object(forKey: "safe") != nil { _safeMode = State(initialValue: defaults.bool(forKey: "safe")) }
     }
 
     private var configuration: WarpView.Configuration {
@@ -42,7 +50,8 @@ struct ContentView: View {
             edge: edge,
             fadeMask: fadeMask,
             depthOverlay: depthOverlay ? 0.3 : 0,
-            edgeBlur: edgeBlur ? 8 : 0
+            edgeBlur: edgeBlur ? 8 : 0,
+            usesPrivateAPIs: !safeMode
         )
     }
 
@@ -81,6 +90,10 @@ struct ContentView: View {
             case .right: edge = .top
             }
         }
+        .onReceive(rollTimer) { _ in
+            guard animateRoll else { return }
+            roll = roll > 0.6 ? 0.15 : 1
+        }
     }
 
     private var uiKitTab: some View {
@@ -90,8 +103,12 @@ struct ContentView: View {
                     .font(.title3.bold())
 
                 if let warpCard {
-                    WarpEffectView(source: warpCard, configuration: configuration)
-                        .frame(width: warpSize.width, height: warpSize.height)
+                    WarpEffectView(
+                        source: warpCard,
+                        configuration: configuration,
+                        rollProgress: roll
+                    )
+                    .frame(width: warpSize.width, height: warpSize.height)
                         .background(Color.black)
                         .clipShape(RoundedRectangle(cornerRadius: 16))
                 }
@@ -116,7 +133,7 @@ struct ContentView: View {
                     .font(.title3.bold())
 
                 DemoCardView()
-                    .warpEffect(configuration: configuration)
+                    .warpEffect(configuration: configuration, rollProgress: roll)
                     .background(Color.black)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
 
@@ -150,10 +167,16 @@ struct ContentView: View {
             slider("Segments", value: $segmentCount, range: 2...24, format: "%.0f")
             slider("Arc height", value: $arcHeight, range: 20...140, format: "%.0f")
             slider("Perspective", value: $perspective, range: 100...1000, format: "%.0f")
+            slider("Roll", value: $roll, range: 0...1, format: "%.2f")
+
+            Button(roll > 0.5 ? "Roll out" : "Roll in") {
+                roll = roll > 0.5 ? 0 : 1
+            }
 
             Toggle("Fade mask", isOn: $fadeMask)
             Toggle("Depth overlay", isOn: $depthOverlay)
             Toggle("Edge blur", isOn: $edgeBlur)
+            Toggle("Safe mode (no private API)", isOn: $safeMode)
         }
         .font(.footnote)
     }
