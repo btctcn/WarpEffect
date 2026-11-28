@@ -40,6 +40,10 @@ native SwiftUI content.
 | --- | --- |
 | ![UIKit tab](Screenshots/uikit.png) | ![SwiftUI tab](Screenshots/swiftui.png) |
 
+The demo cycling through the four edges (recorded on the simulator):
+
+![Demo](Screenshots/demo.gif)
+
 ## Architecture
 
 ```

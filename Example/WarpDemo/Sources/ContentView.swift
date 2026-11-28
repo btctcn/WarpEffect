@@ -16,6 +16,8 @@ struct ContentView: View {
 
     private let cardHeight: CGFloat = 220
     private var cardWidth: CGFloat { UIScreen.main.bounds.width - 32 }
+    private var autoplay = UserDefaults.standard.bool(forKey: "autoplay")
+    private let autoplayTimer = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
 
     /// Launch arguments for scripted screenshots, e.g.
     /// `simctl launch … -edge left -fade 0 -depth 0 -blur 1`.
@@ -70,6 +72,15 @@ struct ContentView: View {
                 .tag(1)
         }
         .onAppear(perform: makeCards)
+        .onReceive(autoplayTimer) { _ in
+            guard autoplay else { return }
+            switch edge {
+            case .top: edge = .bottom
+            case .bottom: edge = .left
+            case .left: edge = .right
+            case .right: edge = .top
+            }
+        }
     }
 
     private var uiKitTab: some View {
