@@ -1,0 +1,28 @@
+name: WarpDemo
+options:
+  bundleIdPrefix: com.warpeffect
+  deploymentTarget:
+    iOS: "15.0"
+packages:
+  WarpEffect:
+    path: ../..
+settings:
+  base:
+    GENERATE_INFOPLIST_FILE: YES
+    INFOPLIST_KEY_UILaunchScreen_Generation: YES
+    SWIFT_VERSION: "6.0"
+targets:
+  WarpDemo:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    dependencies:
+      - package: WarpEffect
+        product: WarpEffect
+      - package: WarpEffect
+        product: WarpGeometry
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.warpeffect.WarpDemo
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
